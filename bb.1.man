@@ -25,6 +25,10 @@
 \fIfilename\fR
 .PP
 \fBbb\fR
+\fBprint\fR
+\fIfilename\fR
+.PP
+\fBbb\fR
 \fBrebuild|reset|list\fR
 .PP
 \fBbb\fR
@@ -83,6 +87,11 @@ to edit the full html.
 will delete a post and rebuild the blog.
 .PP
 \fBbb\fR
+\fBprint\fR
+\fIfilename\fR
+prints the title and HTML content of a published post without opening an editor.
+.PP
+\fBbb\fR
 \fBrebuild\fR
 regenerates all pages and posts, preserving the content of the entries.
 .PP
@@ -113,8 +122,8 @@ which editor you want to use to edit your posts.
 .SH "FILES"
 .TP 20n
 \fI~/public_html/blog\fR
-The default path for your production blog folder. Make sure to create this,
-otherwise you will see strange behaviour.
+The default path for your production blog folder. If it does not exist,
+blog commands stop with an error.
 \fIAll paths are relative to this directory.\fR
 .TP 20n
 \fI.config\fR
@@ -184,7 +193,13 @@ if you don't use feedburner, otherwise point it to your URL.
 .TP 24n
 global_twitter_username
 .br
-Set this to your username if you want to use Twitter for comments.
+Set this to your username for Twitter cards and comments.
+.TP 24n
+global_no_twitter_comments
+A non-empty value disables Twitter comments without disabling cards.
+.TP 24n
+global_twitter_card_image
+Default image URL for Open Graph and Twitter cards when a post has no image.
 .TP 24n
 global_twitter_cookieless
 Set this to
@@ -230,7 +245,15 @@ RSS feed file name.
 .TP 24n
 number_of_feed_articles
 .br
-How many posts to put in the RSS feed.
+How many posts to put in each RSS feed (default 50).
+.TP 24n
+category_feeds
+Set to yes to generate a separate RSS feed for each tag. Disabled by default.
+.TP 24n
+feed_header_file
+.TP 24n
+feed_footer_file
+Optional HTML files included before and after each RSS entry.
 .TP 24n
 cut_do
 \(lqcut\(rq
@@ -265,6 +288,14 @@ save markdown file when posting with
 prefix_tags
 Prefix for tags/categories files. Please make sure no other html file starts with this prefix.
 .TP 24n
+tags_descriptions
+A bash array of triples: tag name, short description and HTML introduction.
+.TP 24n
+staticpage_tag
+Set to staticpage or another tag to hide matching posts from the homepage,
+archive, tag pages and RSS feeds. Their own pages remain accessible.
+Empty by default. Run bb rebuild after changing this setting.
+.TP 24n
 header_file
 .TP 24n
 footer_file
@@ -282,10 +313,10 @@ Extra content to add just before we open the
 tag and before the actual blog content.
 .TP 24n
 body_end_file
-Extra content to add just before we close
-\(oq<body>\(cq
-tag (just before
-\(oq</body>\(cq).
+Extra content to add just before the closing body tag.
+.TP 24n
+body_begin_file_index
+Extra content on the homepage only, after body_begin_file.
 .TP 24n
 css_include
 CSS files to include on every page, e.g.
@@ -335,6 +366,9 @@ Some slavic languages use a different plural form for 2-4 items.
 .TP 24n
 template_tags_posts_singular
 Word to use for one post.
+.TP 24n
+template_tags_feed
+Label for the category feed link on the all-tags page.
 .TP 24n
 template_tag_title
 \(lqPosts tagged\(rq
@@ -417,7 +451,7 @@ As a side effect, if the
 \fI~/public_html/blog/\fR
 directory does not exist,
 \fBbb\fR
-will get confused and dump files where you don't expect them. Make sure
+will stop with an error. Make sure
 you create that path before running
 \fBbb\fR:
 .RS 6n

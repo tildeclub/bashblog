@@ -25,6 +25,10 @@
 .Pa filename
 .Pp
 .Nm
+.Cm print
+.Pa filename
+.Pp
+.Nm
 .Cm rebuild|reset|list
 .Pp
 .Nm
@@ -96,6 +100,11 @@ to edit the full html.
 will delete a post and rebuild the blog.
 .Pp
 .Nm
+.Cm print
+.Pa filename
+prints the title and HTML content of a published post without opening an editor.
+.Pp
+.Nm
 .Cm rebuild
 regenerates all pages and posts, preserving the content of the entries.
 .Pp
@@ -126,8 +135,8 @@ which editor you want to use to edit your posts.
 .Sh FILES
 .Bl -tag -width x/public_html/blog
 .It Pa ~/public_html/blog
-The default path for your production blog folder. Make sure to create this,
-otherwise you will see strange behaviour.
+The default path for your production blog folder. If it does not exist,
+blog commands stop with an error.
 .Em All paths are relative to this directory.
 .It Pa .config
 Configuration file overriding the global defaults.
@@ -189,7 +198,11 @@ Set to empty
 .Sm on
 if you don't use feedburner, otherwise point it to your URL.
 .It global_twitter_username
-Set this to your username if you want to use Twitter for comments.
+Set this to your username for Twitter cards and comments.
+.It global_no_twitter_comments
+A non-empty value disables Twitter comments without disabling cards.
+.It global_twitter_card_image
+Default image URL for Open Graph and Twitter cards when a post has no image.
 .It global_twitter_cookieless
 Set this to
 .Ql false
@@ -224,7 +237,12 @@ non_blogpost_files=("news.html" "test.html")
 .It blog_feed
 RSS feed file name.
 .It number_of_feed_articles
-How many posts to put in the RSS feed.
+How many posts to put in each RSS feed (default 50).
+.It category_feeds
+Set to yes to generate a separate RSS feed for each tag. Disabled by default.
+.It feed_header_file
+.It feed_footer_file
+Optional HTML files included before and after each RSS entry.
 .It cut_do
 .Dq cut
 blog entry when putting it to index page. Leave blank for full
@@ -263,6 +281,12 @@ save markdown file when posting with
 (and markdown is available).
 .It prefix_tags
 Prefix for tags/categories files. Please make sure no other html file starts with this prefix.
+.It tags_descriptions
+A bash array of triples: tag name, short description and HTML introduction.
+.It staticpage_tag
+Set to staticpage or another tag to hide matching posts from the homepage,
+archive, tag pages and RSS feeds. Their own pages remain accessible.
+Empty by default. Run bb rebuild after changing this setting.
 .It header_file
 .It footer_file
 Personalized header and footer (only if you know what you're doing).
@@ -281,13 +305,9 @@ Extra content to add just before we open the
 .Ql <body>
 tag and before the actual blog content.
 .It body_end_file
-Extra content to add just before we close
-.Ql <body>
-tag (just before
-.Sm off
-.Ql </body>
-).
-.Sm on
+Extra content to add just before the closing body tag.
+.It body_begin_file_index
+Extra content on the homepage only, after body_begin_file.
 .It css_include
 CSS files to include on every page, e.g.
 .Dl css_include=('main.css' 'blog.css')
@@ -326,6 +346,8 @@ page, text at the end of each tag line, like
 Some slavic languages use a different plural form for 2-4 items.
 .It template_tags_posts_singular
 Word to use for one post.
+.It template_tags_feed
+Label for the category feed link on the all-tags page.
 .It template_tag_title
 .Dq Posts tagged
 (text on a title of a page with index of one tag, like
@@ -409,7 +431,7 @@ As a side effect, if the
 .Pa ~/public_html/blog/
 directory does not exist,
 .Nm
-will get confused and dump files where you don't expect them. Make sure
+will stop with an error. Make sure
 you create that path before running
 .Sm off
 .Nm

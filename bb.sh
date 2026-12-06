@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
 # BashBlog, a simple blog system written in a single bash script
-# (C) Carlos Fenollosa <carlos.fenollosa@gmail.com>, 2011-2016 and contributors
-# https://github.com/carlesfe/bashblog/contributors
+# (C) Carlos Fenollosa <carlos@cfenollosa.com>, 2011-2026 and contributors
+# https://github.com/cfenollosa/bashblog/contributors
 # Check out README.md for more details
 
 # Global variables
@@ -17,7 +17,7 @@ global_config=".config"
 # by the 'global_config' file contents
 global_variables() {
 	global_software_name="bashblog"
-	global_software_version="2.8"
+	global_software_version="2.16-tilde.1"
 
 	# Blog title
 	global_title="my tildelog"
@@ -41,8 +41,12 @@ global_variables() {
 	# or change it to your own URL
 	global_feedburner=""
 
-	# Change this to your username if you want to use twitter for comments
+	# Change this to your username if you want Twitter cards or comments
 	global_twitter_username=""
+	# Set to a non-empty value to disable Twitter comments but keep cards
+	global_no_twitter_comments=""
+	# Default image for social previews (absolute URL recommended)
+	global_twitter_card_image=""
 	# Set this to false for a Twitter button with share count. The cookieless version
 	# is just a link.
 	global_twitter_cookieless="true"
@@ -67,6 +71,11 @@ global_variables() {
 	# feed file (rss in this case)
 	blog_feed="feed.rss"
 	number_of_feed_articles="50"
+	# HTML included before and after each RSS entry
+	feed_header_file=""
+	feed_footer_file=""
+	# Set to "yes" to generate a separate RSS feed for each tag
+	category_feeds=""
 	# "cut" blog entry when putting it to index page. Leave blank for full articles in front page
 	# i.e. include only up to first '<hr>', or '----' in markdown
 	cut_do="cut"
@@ -80,6 +89,11 @@ global_variables() {
 	# prefix for tags/categories files
 	# please make sure that no other html file starts with this prefix
 	prefix_tags="tag_"
+	# Triples: tag name, short description, HTML introduction
+	tags_descriptions=()
+	# Set to "staticpage" (or another tag) to enable managed static pages
+	# Disabled by default so existing tags retain their meaning
+	staticpage_tag=""
 	# personalized header and footer (only if you know what you're doing)
 	# DO NOT name them .header.html, .footer.html or they will be overwritten
 	# leave blank to generate them, recommended
@@ -88,9 +102,10 @@ global_variables() {
 	# extra content to add just after we open the <body> tag
 	# and before the actual blog content
 	body_begin_file=""
-	# extra content to add just before we cloese <body tag (just before
-	# </body>)
+	# Extra content to add just before closing </body>
 	body_end_file=""
+	# Extra content only on the homepage, after body_begin_file
+	body_begin_file_index=""
 	# CSS files to include on every page, f.ex. css_include=('main.css' 'blog.css')
 	# leave empty to use generated
 	css_include=()
@@ -112,6 +127,7 @@ global_variables() {
 	template_tags_posts="posts"
 	template_tags_posts_2_4="posts"  # Some slavic languages use a different plural form for 2-4 items
 	template_tags_posts_singular="post"
+	template_tags_feed="feed"
 	# "Posts tagged" (text on a title of a page with index of one tag, like "My Blog - Posts tagged "Music"")
 	template_tag_title="posts tagged"
 	# "Tags:" (beginning of line in HTML file with list of all tags for this article)
@@ -157,10 +173,13 @@ global_variables() {
 global_variables_check() {
 	[[ $header_file == .header.html ]] &&
 		echo "Please check your configuration. '.header.html' is not a valid value for the setting 'header_file'" &&
-		exit
+		exit 1
 	[[ $footer_file == .footer.html ]] &&
 		echo "Please check your configuration. '.footer.html' is not a valid value for the setting 'footer_file'" &&
-		exit
+		exit 1
+	(( ${#tags_descriptions[@]} % 3 )) &&
+		echo "Please check your configuration. 'tags_descriptions' requires three elements per tag" >&2 &&
+		exit 1
 }
 
 
@@ -213,7 +232,7 @@ get_html_file_content() {
 #	"full" to edit full HTML, and not only text part (keeps old filename)
 #	leave empty for default behavior (edit only text part and change name)
 edit() {
-	[[ ! -f "${1%%.*}.html" ]] && echo "Can't edit post "${1%%.*}.html", did you mean to use \"bb.sh post <draft_file>\"?" && exit -1
+	[[ ! -f "${1%%.*}.html" ]] && echo "Can't edit post "${1%%.*}.html", did you mean to use \"bb.sh post <draft_file>\"?" && exit 1
 	# Original post timestamp
 	edit_timestamp=$(LC_ALL=C date -r "${1%%.*}.html" +"$date_format_full" )
 	touch_timestamp=$(LC_ALL=C date -r "${1%%.*}.html" +"$date_format_timestamp")
@@ -226,7 +245,7 @@ edit() {
 			test_markdown
 			if (($? != 0)); then
 				echo "Markdown is not working, please edit HTML file directly."
-				exit
+				exit 1
 			fi
 			# editing markdown file
 			$EDITOR "$1"
@@ -238,7 +257,7 @@ edit() {
 			# Title
 			get_post_title "$1" > "$TMPFILE"
 			# Post text with plaintext tags
-			get_html_file_content 'text' 'text' <"$1" | sed "/^<p>$template_tags_line_header/s|<a href='$prefix_tags\([^']*\).html'>\\1</a>|\\1|g" >> "$TMPFILE"
+			get_html_file_content 'text' 'text' <"$1" | sed -E "/^<p( hidden)?>$template_tags_line_header/ { s/^<p hidden>/<p>/; s|<a href='$prefix_tags([^']*)\\.html'>\\1</a>|\\1|g; }" >> "$TMPFILE"
 			$EDITOR "$TMPFILE"
 			filename=$1
 		fi
@@ -252,40 +271,82 @@ edit() {
 		rm "$TMPFILE"
 	fi
 	touch -t "$touch_timestamp" "$filename"
-	touch -t "$touch_timestamp" "$1"
+	# A renamed post must not recreate its old filename.
+	[[ -f $1 && $1 != "$filename" ]] && touch -t "$touch_timestamp" "$1"
 	chmod 644 "$filename"
 	echo "Posted $filename"
 	tags_after=$(tags_in_post "$filename")
 	relevant_tags=$(echo "$tags_before $tags_after" | tr ',' ' ' | tr ' ' '\n' | sort -u | tr '\n' ' ')
 	if [[ ! -z $relevant_tags ]]; then
-		relevant_posts="$(posts_with_tags $relevant_tags) $filename"
-		rebuild_tags "$relevant_posts" "$relevant_tags"
+		rebuild_tags "$relevant_tags" "$filename"
 	fi
 }
 
-# Create a Twitter summary (twitter "card") for the post
-#
-# $1 the post file
-# $2 the title
+# Escape text for an HTML attribute without double-escaping existing entities.
+html_attribute() {
+	printf '%s' "$1" | sed -E 's/&/\&amp;/g; s/&amp;([[:alpha:]][[:alnum:]]*|#[0-9]+|#[xX][0-9a-fA-F]+);/\&\1;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g'
+}
+
+# Resolve a URL relative to the blog or the current post.
+absolute_url() {
+	local url=$1 base=${global_url%/} scheme=${global_url%%://*} rest=${global_url#*://}
+	case $url in
+		//*) printf '%s:%s' "$scheme" "$url" ;;
+		/*) printf '%s://%s%s' "$scheme" "${rest%%/*}" "$url" ;;
+		\#*|\?*) printf '%s%s' "$2" "$url" ;;
+		*) if [[ $url =~ ^[a-zA-Z][a-zA-Z0-9+.-]*: ]]; then
+			printf '%s' "$url"
+		else
+			printf '%s/%s' "$base" "${url#./}"
+		fi ;;
+	esac
+}
+
+# Open Graph metadata for every page, plus Twitter cards when configured.
+# $1 post content, $2 title, $3 index page (yes/no), $4 public page filename
 twitter_card() {
+	local post_type=article description=$global_description image="" page_url="${global_url%/}/$4" tag
+	[[ $3 == yes ]] && post_type=website
+	if [[ $post_type == article ]]; then
+		description=$(grep -vE "^<p( hidden)?>$template_tags_line_header" "$1" | sed 's/<[^>]*>//g' | tr '\n' ' ')
+		description=${description:0:250}
+		# Read image tags in document order; accept either kind of quoted src.
+		image=$(awk -v sq="'" '
+			BEGIN { RS="<"; pattern="[[:space:]]src[[:space:]]*=[[:space:]]*(\"[^\"]*\"|" sq "[^" sq "]*" sq ")" }
+			/^[Ii][Mm][Gg][[:space:]]/ {
+				sub(/>.*/, "")
+				if (match($0, pattern)) {
+					value=substr($0, RSTART, RLENGTH)
+					sub(/^[^=]*=[[:space:]]*/, "", value)
+					print substr(value, 2, length(value)-2)
+					exit
+				}
+			}' "$1")
+	elif [[ $4 == "$prefix_tags"*.html ]]; then
+		tag=${4#"$prefix_tags"}
+		description=$(tag_description "${tag%.html}" 1)
+		[[ -n $description ]] || description=$global_description
+	fi
+	[[ -n $image ]] || image=$global_twitter_card_image
+	[[ -z $image ]] || image=$(absolute_url "$image" "$page_url")
+	echo "<meta property=\"og:type\" content=\"$post_type\" />"
+	echo "<meta property=\"og:title\" content=\"$(html_attribute "$2")\" />"
+	echo "<meta property=\"og:description\" content=\"$(html_attribute "$description")\" />"
+	echo "<meta property=\"og:url\" content=\"$(html_attribute "$page_url")\" />"
+	[[ -n $image ]] && echo "<meta property=\"og:image\" content=\"$(html_attribute "$image")\" />"
 	[[ -z $global_twitter_username ]] && return
-	
-	echo "<meta name='twitter:card' content='summary' />"
-	echo "<meta name='twitter:site' content='@$global_twitter_username' />"
-	echo "<meta name='twitter:title' content='$2' />" # Twitter truncates at 70 char
-	description=$(grep -v "^<p>$template_tags_line_header" "$1" | sed -e 's/<[^>]*>//g' | head -c 250 | tr '\n' ' ' | sed "s/\"/'/g") 
-	echo "<meta name='twitter:description' content=\"$description\" />"
-	image=$(sed -n 's/.*<img.*src="\([^"]*\)".*/\1/p' "$1" | head -n 1) # First image is fine
-	[[ -z $image ]] && return
-	[[ $image =~ ^https?:// ]] || image=$global_url/$image # Check that URL is absolute
-	echo "<meta name='twitter:image' content='$image' />"
+	echo '<meta name="twitter:card" content="summary" />'
+	echo "<meta name=\"twitter:site\" content=\"$(html_attribute "@$global_twitter_username")\" />"
+	echo "<meta name=\"twitter:title\" content=\"$(html_attribute "$2")\" />"
+	echo "<meta name=\"twitter:description\" content=\"$(html_attribute "$description")\" />"
+	[[ -n $image ]] && echo "<meta name=\"twitter:image\" content=\"$(html_attribute "$image")\" />"
 }
 
 # Adds the code needed by the twitter button
 #
 # $1 the post URL
 twitter() {
-	[[ -z $global_twitter_username ]] && return
+	[[ -z $global_twitter_username || -n $global_no_twitter_comments ]] && return
 
 	if [[ $global_twitter_cookieless == true ]]; then 
 		id=$RANDOM
@@ -315,6 +376,10 @@ twitter() {
 # or 1 (bash return value 'false') if it is a blogpost
 is_boilerplate_file() {
 	name=${1#./}
+	local include
+	for include in "$feed_header_file" "$feed_footer_file" "$body_begin_file_index"; do
+		[[ -n $include && ( $name == "${include#./}" || $PWD/$name == "$include" ) ]] && return 0
+	done
 	# First check against user-defined non-blogpost pages
 	for item in "${non_blogpost_files[@]}"; do
 		[[ "$name" == "$item" ]] && return 0
@@ -329,6 +394,16 @@ is_boilerplate_file() {
 		done
 		return 1 ;;
 	esac
+}
+
+# Managed static pages are opt-in. The tag is retained in the HTML for editing.
+is_staticpage() {
+	[[ -n $staticpage_tag ]] || return 1
+	local tag
+	for tag in $(tags_in_post "$1"); do
+		[[ $tag == "$staticpage_tag" ]] && return 0
+	done
+	return 1
 }
 
 # Adds all the bells and whistles to format the html page
@@ -350,16 +425,28 @@ create_html_page() {
 	title=$4
 	timestamp=$5
 	author=$6
+	local staticpage="" page_url=${filename#./} tag_feed
+	[[ $index == no ]] && is_staticpage "$content" && staticpage=" hidden"
+	page_url=${page_url%.rebuilt}
+	page_url=${page_url%.tmp}
+	[[ $page_url == "$index_file".* ]] && page_url=$index_file
 
 	# Create the actual blog post
 	# html, head
 	{
 		cat ".header.html"
 		echo "<title>$title</title>"
-		twitter_card "$content" "$title"
+		twitter_card "$content" "$title" "$index" "$page_url"
+		if [[ $category_feeds == yes && $page_url == "$prefix_tags"*.html ]]; then
+			tag_feed=${page_url%.html}.rss
+			if is_category_feed "$tag_feed"; then
+				echo "<link rel=\"alternate\" type=\"application/rss+xml\" title=\"$(html_attribute "$title")\" href=\"$(html_attribute "$tag_feed")\" />"
+			fi
+		fi
 		echo "</head><body>"
 		# stuff to add before the actual body content
 		[[ -n $body_begin_file ]] && cat "$body_begin_file"
+		[[ $page_url == "$index_file" && -n $body_begin_file_index ]] && cat "$body_begin_file_index"
 		# body divs
 		echo '<div id="divbodyholder">'
 		echo '<div class="headerholder"><div class="header">'
@@ -374,7 +461,7 @@ create_html_page() {
 		# one blog entry
 		if [[ $index == no ]]; then
 			echo '<!-- entry begin -->' # marks the beginning of the whole post
-			echo "<h3><a class=\"ablack\" href=\"$file_url\">"
+			echo "<h3$staticpage><a class=\"ablack\" href=\"$file_url\">"
 			# remove possible <p>'s on the title because of markdown conversion
 			title=${title//<p>/}
 			title=${title//<\/p>/}
@@ -386,19 +473,23 @@ create_html_page() {
 				echo "<!-- $date_inpost: #$(LC_ALL=$date_locale date +"$date_format_timestamp" --date="$timestamp")# -->"
 			fi
 			if [[ -z $timestamp ]]; then
-				echo -n "<div class=\"subtitle\">$(LC_ALL=$date_locale date +"$date_format")"
+				echo -n "<div class=\"subtitle\"$staticpage>$(LC_ALL=$date_locale date +"$date_format")"
 			else
-				echo -n "<div class=\"subtitle\">$(LC_ALL=$date_locale date +"$date_format" --date="$timestamp")"
+				echo -n "<div class=\"subtitle\"$staticpage>$(LC_ALL=$date_locale date +"$date_format" --date="$timestamp")"
 			fi
 			[[ -n $author ]] && echo -e " &mdash; \n$author"
 			echo "</div>"
 			echo '<!-- text begin -->' # This marks the text body, after the title, date...
 		fi
-		cat "$content" # Actual content
+		if [[ $index == no ]]; then
+			sed -E "s/^<p( hidden)?>$template_tags_line_header/<p$staticpage>$template_tags_line_header/" "$content"
+		else
+			cat "$content"
+		fi
 		if [[ $index == no ]]; then
 			echo -e '\n<!-- text end -->'
 
-			twitter "$global_url/$file_url"
+			[[ -z $staticpage ]] && twitter "$global_url/$file_url"
 
 			echo '<!-- entry end -->' # absolute end of the post
 		fi
@@ -477,7 +568,7 @@ write_entry() {
 		if [[ ! -f $TMPFILE ]]; then
 			echo "The file doesn't exist"
 			delete_includes
-			exit
+			exit 1
 		fi
 		# guess format from TMPFILE
 		extension=${TMPFILE##*.}
@@ -489,7 +580,7 @@ write_entry() {
 			test_markdown
 			if (($? != 0)); then
 				echo "Markdown is not working, please edit HTML file directly."
-				exit
+				exit 1
 			fi
 		fi
 	else
@@ -534,7 +625,7 @@ EOF
 			mkdir -p "drafts/"
 			chmod 700 "drafts/"
 
-			title=$(head -n 1 $TMPFILE)
+			title=$(head -n 1 "$TMPFILE")
 			[[ -n $convert_filename ]] && title=$(echo "$title" | eval "$convert_filename")
 			[[ -n $title ]] || title=$RANDOM
 
@@ -555,10 +646,9 @@ EOF
 	fi
 	chmod 644 "$filename"
 	echo "Posted $filename"
-	relevant_tags=$(tags_in_post $filename)
+	relevant_tags=$(tags_in_post "$filename")
 	if [[ -n $relevant_tags ]]; then
-		relevant_posts="$(posts_with_tags $relevant_tags) $filename"
-		rebuild_tags "$relevant_posts" "$relevant_tags"
+		rebuild_tags "$relevant_tags" "$filename"
 	fi
 }
 
@@ -575,6 +665,7 @@ all_posts() {
 		prev_month=""
 		while IFS='' read -r i; do
 			is_boilerplate_file "$i" && continue
+			is_staticpage "$i" && continue
 			echo -n "." 1>&3
 			# Month headers
 			month=$(LC_ALL=$date_locale date -r "$i" +"$date_allposts_header")
@@ -624,7 +715,13 @@ all_tags() {
 				2|3|4) word=$template_tags_posts_2_4;;
 				*) word=$template_tags_posts;;
 			esac
-			echo "<li><a href=\"$i\">$tagname</a> &mdash; $nposts $word</li>"
+			tag_feed=""
+			if [[ $category_feeds == yes ]] && is_category_feed "${i%.html}.rss"; then
+				tag_feed=" &mdash; <a href=\"${i%.html}.rss\">$template_tags_feed</a>"
+			fi
+			tag_desc=$(tag_description "$tagname" 1)
+			[[ -z $tag_desc ]] || tag_desc=" &mdash; <i>$tag_desc</i>"
+			echo "<li><a href=\"$i\">$tagname</a>$tag_feed &mdash; $nposts $word$tag_desc</li>"
 		done
 		echo "" 1>&3
 		echo "</ul>"
@@ -651,7 +748,8 @@ rebuild_index() {
 	{
 		n=0
 		while IFS='' read -r i; do
-			is_boilerplate_file "$i" && continue;
+			is_boilerplate_file "$i" && continue
+			is_staticpage "$i" && continue
 			if ((n >= number_of_index_articles)); then break; fi
 			if [[ -n $cut_do ]]; then
 				get_html_file_content 'entry' 'entry' 'cut' <"$i" | awk "/$cut_line/ { print \"<p class=\\\"readmore\\\"><a href=\\\"$i\\\">$template_read_more</a></p>\" ; next } 1"
@@ -679,89 +777,123 @@ rebuild_index() {
 # Accepts either filename as first argument, or post content at stdin
 # Prints one line with space-separated tags to stdout
 tags_in_post() {
-	sed -n "/^<p>$template_tags_line_header/{s/^<p>$template_tags_line_header//;s/<[^>]*>//g;s/[ ,]\+/ /g;p;}" "$1" | tr ', ' ' '
+	sed -nE "/^<p( hidden)?>$template_tags_line_header/{s/^<p( hidden)?>$template_tags_line_header//;s/<[^>]*>//g;s/[ ,]+/ /g;p;}" "$@" | tr ', ' ' '
 }
 
-# Finds all posts referenced in a number of tags.
-# Arguments are tags
-# Prints one line with space-separated tags to stdout
-posts_with_tags() {
-	(($# < 1)) && return
-	set -- "${@/#/$prefix_tags}"
-	set -- "${@/%/.html}"
-	sed -n '/^<h3><a class="ablack" href="[^"]*">/{s/.*href="\([^"]*\)">.*/\1/;p;}' "$@" 2> /dev/null
+# Find the posts referenced in a generated tag page or its temporary content.
+posts_in_tag_page() {
+	sed -n '/^<h3><a class="ablack" href="[^"]*">/{s/.*href="\([^"]*\)">.*/\1/;p;}' "$1" | sed 's|^\./||; s|^|./|'
 }
 
-# Rebuilds tag_*.html files
-# if no arguments given, rebuilds all of them
-# if arguments given, they should have this format:
-# "FILE1 [FILE2 [...]]" "TAG1 [TAG2 [...]]"
-# where FILEn are files with posts which should be used for rebuilding tags,
-# and TAGn are names of tags which should be rebuilt.
-# example:
-# rebuild_tags "one_post.html another_article.html" "example-tag another-tag"
-# mind the quotes!
+# Only remove RSS files made by this version of bashblog, never a user's feed.
+is_category_feed() {
+	[[ -f $1 && ! -L $1 ]] && grep -Fqx '<!-- bashblog category feed -->' "$1"
+}
+
+# Rebuild all tag pages, or only those named in the optional argument.
 rebuild_tags() {
-	if (($# < 2)); then
-		# will process all files and tags
-		files=$(ls -t ./*.html)
-		all_tags=yes
-	else
-		# will process only given files and tags
-		files=$(printf '%s\n' $1 | sort -u)
-		files=$(ls -t $files)
-		tags=$2
-	fi
+	local tags=${1//$'\n'/ } i tag tagname tmpfile tag_intro tag_feed tag_title
+	local post_tags selected_tags files=()
 	echo -n "Rebuilding tag pages "
-	n=0
-	if [[ -n $all_tags ]]; then
-		rm ./"$prefix_tags"*.html &> /dev/null
+	if [[ -z $tags ]]; then
+		files=(./*.html)
+		rm -f ./"$prefix_tags"*.html
+		for i in ./"$prefix_tags"*.rss; do
+			is_category_feed "$i" && rm -- "$i"
+		done
 	else
-		for i in $tags; do
-			rm "./$prefix_tags$i.html" &> /dev/null
+		# Retain incremental rebuilds, gathering affected posts before removing
+		# their old tag indexes. Keep filenames intact, including spaces.
+		while IFS= read -r i; do
+			[[ -f $i ]] && files+=("$i")
+		done < <(
+			{
+				for tag in $tags; do
+					[[ -f $prefix_tags$tag.html ]] && posts_in_tag_page "$prefix_tags$tag.html"
+				done
+				printf './%s\n' "${2#./}"
+			} | sort -u
+		)
+		for tag in $tags; do
+			rm -f "./$prefix_tags$tag.html"
+			i=./$prefix_tags$tag.rss
+			is_category_feed "$i" && rm -- "$i"
 		done
 	fi
-	# First we will process all files and create temporal tag files
-	# with just the content of the posts
-	tmpfile=tmp.$RANDOM
-	while [[ -f $tmpfile ]]; do tmpfile=tmp.$RANDOM; done
+	# First collect the content of each tag from the current posts.
+	tmpfile=$(mktemp .tag-content.XXXXXX) || return 1
 	while IFS='' read -r i; do
-		is_boilerplate_file "$i" && continue;
+		[[ -f $i ]] || continue
+		is_boilerplate_file "$i" && continue
+		is_staticpage "$i" && continue
+		post_tags=$(tags_in_post "$i" | tr ' ' '\n' | sort -u)
+		selected_tags=()
+		for tag in $post_tags; do
+			if [[ -z $tags || " $tags " == *" $tag "* ]]; then
+				selected_tags+=("$tag")
+			fi
+		done
+		(( ${#selected_tags[@]} )) || continue
 		echo -n "."
 		if [[ -n $cut_do ]]; then
 			get_html_file_content 'entry' 'entry' 'cut' <"$i" | awk "/$cut_line/ { print \"<p class=\\\"readmore\\\"><a href=\\\"$i\\\">$template_read_more</a></p>\" ; next } 1"
 		else
 			get_html_file_content 'entry' 'entry' <"$i"
 		fi >"$tmpfile"
-		for tag in $(tags_in_post "$i"); do
-			if [[ -n $all_tags || " $tags " == *" $tag "* ]]; then
-				cat "$tmpfile" >> "$prefix_tags$tag".tmp.html
-			fi
+		for tag in "${selected_tags[@]}"; do
+			cat "$tmpfile" >> "$prefix_tags$tag".tmp.html
 		done
-	done <<< "$files"
+	done < <( (( ${#files[@]} )) && ls -t -- "${files[@]}" 2>/dev/null )
 	rm "$tmpfile"
-	# Now generate the tag files with headers, footers, etc
+	# Generate the feed before the page, so feed discovery links are accurate.
 	while IFS='' read -r i; do
 		tagname=${i#./"$prefix_tags"}
 		tagname=${tagname%.tmp.html}
-		create_html_page "$i" "$prefix_tags$tagname.html" yes "$global_title &mdash; $template_tag_title \"$tagname\"" "$global_author"
+		tag_title="$global_title &mdash; $template_tag_title \"$tagname\""
+		tag_feed=$prefix_tags$tagname.rss
+		if [[ $category_feeds == yes ]]; then
+			if [[ $tag_feed == "${blog_feed#./}" ]]; then
+				printf '\nCategory feed conflicts with main feed: %s\n' "$tag_feed" >&2
+			elif [[ ! -e $tag_feed && ! -L $tag_feed ]] || is_category_feed "$tag_feed"; then
+				make_rss "$tag_feed" "$tag_title" "$prefix_tags$tagname.html" "$(posts_in_tag_page "$i")" "$(tag_description "$tagname" 1)" || return 1
+			else
+				printf '\nNot overwriting existing feed: %s\n' "$tag_feed" >&2
+			fi
+		fi
+		tag_intro=$(tag_description "$tagname" 2)
+		if [[ -n $tag_intro ]]; then
+			{ echo "<div class=\"tag_description\">$tag_intro</div>"; cat "$i"; } > "$i.intro"
+			mv "$i.intro" "$i"
+		fi
+		create_html_page "$i" "$prefix_tags$tagname.html" yes "$tag_title" "$global_author"
 		rm "$i"
 	done < <(ls -t ./"$prefix_tags"*.tmp.html 2>/dev/null)
 	echo
+}
+
+# Return the short description (1) or HTML introduction (2) for a tag.
+tag_description() {
+	local i
+	for ((i=0; i+2<${#tags_descriptions[@]}; i+=3)); do
+		if [[ ${tags_descriptions[i]} == "$1" ]]; then
+			printf '%s' "${tags_descriptions[i+$2]}"
+			return
+		fi
+	done
 }
 
 # Return the post title
 #
 # $1 the html file
 get_post_title() {
-	awk '/<h3><a class="ablack" href=".+">/, /<\/a><\/h3>/{if (!/<h3><a class="ablack" href=".+">/ && !/<\/a><\/h3>/) print}' "$1"
+	awk '/<h3( hidden)?><a class="ablack" href=".+">/, /<\/a><\/h3>/{if (!/<h3( hidden)?><a class="ablack" href=".+">/ && !/<\/a><\/h3>/) print}' "$1"
 }
 
 # Return the post author
 #
 # $1 the html file
 get_post_author() { 
-	awk '/<div class="subtitle">.+/, /<!-- text begin -->/{if (!/<div class="subtitle">.+/ && !/<!-- text begin -->/) print}' "$1" | sed 's/<\/div>//g'
+	awk '/<div class="subtitle"( hidden)?>.+/, /<!-- text begin -->/{if (!/<div class="subtitle"( hidden)?>.+/ && !/<!-- text begin -->/) print}' "$1" | sed 's/<\/div>//g'
 }
 
 # Displays a list of the tags
@@ -778,7 +910,7 @@ list_tags() {
 		[[ -f "$i" ]] || break
 		nposts=$(grep -c "<\!-- text begin -->" "$i")
 		tagname=${i#"$prefix_tags"}
-		tagname=${tagname#.html}
+		tagname=${tagname%.html}
 		((nposts > 1)) && word=$template_tags_posts || word=$template_tags_posts_singular
 		line="$tagname # $nposts # $word"
 		lines+=$line\\n
@@ -808,69 +940,112 @@ list_posts() {
 	echo -e "$lines" | column -t -s "#"
 }
 
-# Generate the feed file
+# Escape XML text/attributes, retaining valid XML character references.
+xml_escape() {
+	printf '%s' "$1" | sed -E 's/&/\&amp;/g; s/&amp;(amp|lt|gt|quot|apos|#[0-9]+|#x[0-9a-fA-F]+);/\&\1;/g; s/&amp;mdash;/\&#8212;/g; s/&amp;nbsp;/\&#160;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g'
+}
+
+# Escape values interpolated into a sed replacement string.
+sed_replacement() {
+	printf '%s' "$1" | sed 's/[\\&|]/\\&/g'
+}
+
+# Resolve quoted href/src attributes in feed HTML, including root-relative,
+# scheme-relative, fragment and query references. Leave absolute schemes alone.
+absolute_urls() {
+	local base=${global_url%/} scheme=${global_url%%://*} rest=${global_url#*://} origin a prefix
+	origin="$scheme://${rest%%/*}"
+	base=$(sed_replacement "$base")
+	scheme=$(sed_replacement "$scheme")
+	origin=$(sed_replacement "$origin")
+	local page=$(sed_replacement "$1")
+	local args=()
+	for a in src href; do
+		prefix="([[:space:]]$a[[:space:]]*=[[:space:]]*['\"])"
+		args+=(-e "s|$prefix//|\\1$scheme://|g"
+		       -e "s|$prefix/|\\1$origin/|g"
+		       -e "s|$prefix([#?])|\\1$page\\2|g"
+		       -e "s|$prefix([^'\"#/:?]+)(['\"#/?])|\\1$base/\\2\\3|g")
+	done
+	sed -E "${args[@]}"
+}
+
+# Generate the main feed or an individual tag feed (newest posts first).
+# $1 feed filename, $2 title, $3 page filename, $4 post list, $5 description
 make_rss() {
-	echo -n "Making RSS "
-
-	rssfile=$blog_feed.$RANDOM
-	while [[ -f $rssfile ]]; do rssfile=$blog_feed.$RANDOM; done
-
+	local feed=${1:-$blog_feed} feed_title=${2:-$global_title} link=${3:-$index_file}
+	local posts=$4 description=${5:-$global_description} rssfile pubdate n i post_url
+	if [[ -z $1 ]]; then
+		echo -n "Making RSS "
+		posts=$(ls -t ./*.html 2>/dev/null)
+	fi
+	rssfile=$(mktemp "$feed.XXXXXX") || return 1
 	{
 		pubdate=$(LC_ALL=C date +"$date_format_full")
-		echo '<?xml version="1.0" encoding="UTF-8" ?>' 
-		echo '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/elements/1.1/">' 
-		echo "<channel><title>$global_title</title><link>$global_url/$index_file</link>"
-		echo "<description>$global_description</description><language>en</language>"
+		echo '<?xml version="1.0" encoding="UTF-8" ?>'
+		[[ -n $1 ]] && echo '<!-- bashblog category feed -->'
+		echo '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/elements/1.1/">'
+		echo "<channel><title>$(xml_escape "$feed_title")</title><link>$(xml_escape "${global_url%/}/$link")</link>"
+		echo "<description>$(xml_escape "$description")</description><language>en</language>"
 		echo "<lastBuildDate>$pubdate</lastBuildDate>"
 		echo "<pubDate>$pubdate</pubDate>"
-		echo "<atom:link href=\"$global_url/$blog_feed\" rel=\"self\" type=\"application/rss+xml\" />"
-	
+		echo "<atom:link href=\"$(xml_escape "${global_url%/}/$feed")\" rel=\"self\" type=\"application/rss+xml\" />"
 		n=0
 		while IFS='' read -r i; do
+			[[ -f $i ]] || continue
 			is_boilerplate_file "$i" && continue
-			((n >= number_of_feed_articles)) && break # max 10 items
-			echo -n "." 1>&3
-			echo '<item><title>' 
-			get_post_title "$i"
-			echo '</title><description><![CDATA[' 
-			get_html_file_content 'text' 'entry' $cut_do <"$i"
-			echo "]]></description><link>$global_url/${i#./}</link>" 
-			echo "<guid>$global_url/$i</guid>" 
-			echo "<dc:creator>$(get_post_author "$i")</dc:creator>" 
+			is_staticpage "$i" && continue
+			((n >= number_of_feed_articles)) && break
+			[[ -z $1 ]] && echo -n "." 1>&3
+			post_url="${global_url%/}/${i#./}"
+			echo "<item><title>$(xml_escape "$(get_post_title "$i")")</title><description><![CDATA["
+			{
+				[[ -f $feed_header_file ]] && cat "$feed_header_file"
+				get_html_file_content 'text' 'entry' "$cut_do" <"$i"
+				[[ -f $feed_footer_file ]] && cat "$feed_footer_file"
+			} | absolute_urls "$post_url" | sed 's/]]>/]]]]><![CDATA[>/g'
+			echo "]]></description><link>$(xml_escape "$post_url")</link>"
+			# Keep the historical GUID (including ./) stable across the upgrade.
+			echo "<guid>$(xml_escape "$global_url/./${i#./}")</guid>"
+			echo "<dc:creator>$(xml_escape "$(get_post_author "$i")")</dc:creator>"
 			echo "<pubDate>$(LC_ALL=C date -r "$i" +"$date_format_full")</pubDate></item>"
-	
-			n=$(( n + 1 ))
-		done < <(ls -t ./*.html)
-	
+			n=$((n + 1))
+		done <<< "$posts"
 		echo '</channel></rss>'
 	} 3>&1 >"$rssfile"
-	echo ""
-
-	mv "$rssfile" "$blog_feed"
-	chmod 644 "$blog_feed"
+	[[ -z $1 ]] && echo ""
+	chmod 644 "$rssfile" && mv -f "$rssfile" "$feed"
 }
 
 make_gophermap() {
-	if [ ! -d "${HOME}/public_gopher" ]; then
-		printf "Creating gopher hole\\n"
-		mkdir "${HOME}/public_gopher"
+	local blog="$HOME/public_html/blog" gopher="$HOME/public_gopher" post
+	if [[ ! -d $gopher ]]; then
+		printf 'Creating gopher hole\n'
+		mkdir "$gopher" || return 1
 	fi
-
-	if [ ! -L "${HOME}/public_gopher/blog" ]; then
-		ln -s "${HOME}/public_html/blog/" "${HOME}/public_gopher/blog"
+	if [[ ! -L $gopher/blog ]]; then
+		if [[ -e $gopher/blog ]]; then
+			printf 'Not replacing existing Gopher path: %s\n' "$gopher/blog" >&2
+			return 1
+		fi
+		ln -s "$blog/" "$gopher/blog" || return 1
 	fi
-
-	cat <<- 'EOF' > $HOME/public_html/blog/gophermap
+	cat <<- 'EOF' > "$blog/gophermap" || return 1
 	#!/bin/bash
-	echo -e "my bashblog posts\n"
+	printf 'my bashblog posts\n\n'
 	user=$(stat -c '%U' .)
-	for post in $(ls -t *.md); do
-		post=$(basename $post)
-		echo -e "0$post\t/~$user/blog/$post\ttilde.club\t70"
-	done
+	while IFS= read -r post; do
+		[[ -f $post ]] || continue
+		post=${post#./}
+		[[ $post != *$'\t'* && $post != *$'\r'* ]] || continue
+		printf '0%s\t/~%s/blog/%s\ttilde.club\t70\n' "$post" "$user" "$post"
+	done < <(ls -1t -- ./*.md 2>/dev/null)
 	EOF
-	chmod +x $HOME/public_html/blog/gophermap
-	chmod 644 *.md
+	chmod +x "$blog/gophermap" || return 1
+	for post in ./*.md; do
+		[[ -f $post ]] || continue
+		chmod 644 -- "$post" || return 1
+	done
 }
 
 # generate headers, footers, etc
@@ -882,8 +1057,8 @@ create_includes() {
 
 	if [[ -f $header_file ]]; then cp "$header_file" .header.html
 	else {
-		echo '<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">'
-		echo '<html xmlns="http://www.w3.org/1999/xhtml"><head>'
+		echo '<!DOCTYPE html>'
+		echo '<html><head>'
 		echo '<meta http-equiv="Content-type" content="text/html;charset=UTF-8" />'
 		echo '<meta name="viewport" content="width=device-width, initial-scale=1.0" />'
 		printf '<link rel="stylesheet" href="%s" type="text/css" />\n' "${css_include[@]}"
@@ -900,7 +1075,7 @@ create_includes() {
 		protected_mail=${global_email//@/&#64;}
 		protected_mail=${protected_mail//./&#46;}
 		echo "<div id=\"footer\">$global_license <a href=\"$global_author_url\">$global_author</a> &mdash; <a href=\"mailto:$protected_mail\">$protected_mail</a><br/>"
-		echo 'generated with <a href="https://tildegit.org/club/bashblog">bashblog</a>, a single bash script to easily create blogs like this one</div>'
+		echo 'generated with <a href="https://github.com/tildeclub/bashblog">bashblog</a>, a single bash script to easily create blogs like this one</div>'
 		} >> ".footer.html"
 	fi
 }
@@ -1003,6 +1178,7 @@ usage() {
 	echo "                            always use this function as it keeps internal data and rebuilds the blog"
 	echo "                            use '-n' to give the file a new name, if title was changed"
 	echo "                            use '-f' to edit full html file, instead of just text part (also preserves name)"
+	echo "    print [filename]        prints a published HTML post to standard output"
 	echo "    delete [filename]       deletes the post and rebuilds the blog"
 	echo "    rebuild                 regenerates all the pages and posts, preserving the content of the entries"
 	echo "    reset                   deletes everything except this script. Use with a lot of caution and back up first!"
@@ -1011,7 +1187,7 @@ usage() {
 	echo "                            use '-n' to sort list by number of posts"
 	echo ""
 	echo "for more information please see https://tilde.club/wiki/bashblog.html"
-	echo "source here: https://tildegit.org/club/bashblog"
+	echo "source here: https://github.com/tildeclub/bashblog"
 }
 
 # Delete all generated content, leaving only this script
@@ -1062,9 +1238,16 @@ date_version_detect() {
 # $1     command to run
 # $2     file name of a draft to continue editing (optional)
 do_main() {
-	# make sure we're in the right directory
-	[ $(pwd) != $HOME/public_html/blog ] && 
-		echo "you're not in your blog directory. moving you there now" && cd $HOME/public_html/blog
+	# Make sure we're in the right directory before touching any blog files.
+	if [[ $# == 0 ]]; then
+		global_variables
+		usage
+		exit 0
+	fi
+	if [[ $PWD != "$HOME/public_html/blog" ]]; then
+		echo "you're not in your blog directory. moving you there now" >&2
+		cd "$HOME/public_html/blog" || exit 1
+	fi
 
 	# Detect if using BSD date or GNU date
 	date_version_detect
@@ -1073,64 +1256,92 @@ do_main() {
 	[[ -f $global_config ]] && source "$global_config" &> /dev/null 
 	global_variables_check
 
-	# Check for $EDITOR
-	[[ -z $EDITOR ]] && 
-		echo "Please set your \$EDITOR environment variable. For example, to use nano, add the line 'export EDITOR=nano' to your \$HOME/.bashrc file" && exit
-
-	# Check for validity of argument
-	[[ $1 != "reset" && $1 != "post" && $1 != "rebuild" && $1 != "list" && $1 != "edit" && $1 != "delete" && $1 != "tags" ]] && 
-		usage && exit
-
-	[[ $1 == list ]] &&
-		list_posts && exit
-
-	[[ $1 == tags ]] &&
-		list_tags "$@" && exit
+	# Only commands which open an editor require one.
+	if [[ ( $1 == post || $1 == edit ) && -z $EDITOR ]]; then
+		echo "Please set your \$EDITOR environment variable. For example, to use nano, add the line 'export EDITOR=nano' to your \$HOME/.bashrc file" >&2
+		exit 1
+	fi
+	case $1 in
+		reset|post|rebuild|list|edit|delete|tags|print) ;;
+		*) usage; exit 1 ;;
+	esac
+	if [[ $1 == list ]]; then
+		list_posts
+		exit $?
+	fi
+	if [[ $1 == tags ]]; then
+		list_tags "$@"
+		exit $?
+	fi
+	if [[ $1 == print ]]; then
+		if [[ $# != 2 || ! -f $2 || $2 != *.html ]]; then
+			echo "Please enter a valid .html file to print" >&2
+			exit 1
+		fi
+		get_post_title "$2"
+		get_html_file_content 'text' 'text' <"$2"
+		exit $?
+	fi
 
 	if [[ $1 == edit ]]; then
 		if (($# < 2)) || [[ ! -f ${!#} ]]; then
 			echo "Please enter a valid .md or .html file to edit"
-			exit
+			exit 1
 		fi
 	fi
 
-	# Test for existing html files
+	# Do not modify the blog if its pre-operation backup cannot be made.
 	if ls ./*.html &> /dev/null; then
-		# We're going to back up just in case
-		tar -c -z -f ".backup.tar.gz" -- *.html &&
-			chmod 600 ".backup.tar.gz"
+		local backup
+		backup=$(mktemp .backup.tar.gz.XXXXXX) || exit 1
+		if ! tar -c -z -f "$backup" -- *.html || ! chmod 600 "$backup" || ! mv -f "$backup" .backup.tar.gz; then
+			rm -f "$backup"
+			exit 1
+		fi
 	elif [[ $1 == rebuild ]]; then
 		echo "Can't find any html files, nothing to rebuild"
-		exit
+		exit 1
 	fi
 
-	# Keep first backup of this day containing yesterday's version of the blog
-	[[ ! -f .yesterday.tar.gz || $(date -r .yesterday.tar.gz +'%d') != "$(date +'%d')" ]] &&
-		cp .backup.tar.gz .yesterday.tar.gz &> /dev/null
+	# Keep the first backup of the day, preserving its permissions.
+	if [[ -f .backup.tar.gz && ( ! -f .yesterday.tar.gz || $(date -r .yesterday.tar.gz +'%Y-%m-%d') != "$(date +'%Y-%m-%d')" ) ]]; then
+		cp -a .backup.tar.gz .yesterday.tar.gz || exit 1
+	fi
 
 	[[ $1 == reset ]] &&
 		reset && exit
 
 	create_css
 	create_includes
-	[[ $1 == post ]] && write_entry "$@"
-	[[ $1 == rebuild ]] && rebuild_all_entries && rebuild_tags
-	[[ $1 == delete ]] && rm "$2" &> /dev/null && rebuild_tags
+	if [[ $1 == post ]]; then
+		write_entry "$@" || { delete_includes; exit 1; }
+	elif [[ $1 == rebuild ]]; then
+		rebuild_all_entries && rebuild_tags || { delete_includes; exit 1; }
+	fi
+	if [[ $1 == delete ]]; then
+		if ! rm -- "$2"; then
+			delete_includes
+			exit 1
+		fi
+		rebuild_tags || { delete_includes; exit 1; }
+	fi
 	if [[ $1 == edit ]]; then
 		if [[ $2 == -n ]]; then
-			edit "$3"
+			edit "$3" || { delete_includes; exit 1; }
 		elif [[ $2 == -f ]]; then
-			edit "$3" full
+			edit "$3" full || { delete_includes; exit 1; }
 		else
-			edit "$2" keep
+			edit "$2" keep || { delete_includes; exit 1; }
 		fi
 	fi
 	rebuild_index
 	all_posts
 	all_tags
-	make_rss
-	make_gophermap
-	delete_includes
+	local status=0
+	make_rss || status=1
+	make_gophermap || status=1
+	delete_includes || status=1
+	return "$status"
 }
 
 
